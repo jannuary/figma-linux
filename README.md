@@ -3,16 +3,10 @@
   Figma Desktop for Linux
 </h1>
 
-> [!IMPORTANT]
-> **Archived — no longer maintained as of November 7, 2026.**
+> [!NOTE]
+> **Unofficial fork of the archived [IliyaBrook/figma-linux](https://github.com/IliyaBrook/figma-linux)** (archived 7 Nov 2026), with one deliberate difference: **no native window-frame patch** — Figma keeps its own frameless window and custom titlebar. Everything else (Linux fixes, fonts, tray, packaging) is unchanged.
 >
-> Unfortunately, I no longer have the time to maintain this project. I now work on macOS and Windows, and I no longer have a personal interest in continuing its development.
->
-> There will be no further releases, bug fixes, security updates, or support from me. Existing issues and pull requests will remain available for reference, but I will no longer review or merge contributions here.
->
-> The source, documentation, and existing releases are preserved for reference. The instructions below describe the project before archival; compatibility with future Figma versions is not guaranteed. If you would like to continue development, you are welcome to fork the repository and maintain your own version.
->
-> Thank you to everyone who used the project, reported issues, and contributed fixes.
+> Figma ships new versions continuously, so GitHub Actions re-patches and re-releases automatically whenever upstream Figma publishes a new build — see [Automated releases](#automated-releases-ci) below. All credit for the original work goes to IliyaBrook and contributors.
 
 <p align="center">
   Run the <b>real</b> Figma Desktop app on Linux — not a browser wrapper, not a web app,<br/>
@@ -29,7 +23,7 @@
   <img src="https://img.shields.io/badge/Package-AppImage%20%7C%20deb%20%7C%20rpm-purple?style=for-the-badge" alt="Packages" />
 </p>
 
-This project extracts the official Figma Desktop Windows installer, patches it for Linux compatibility, and packages it as an **AppImage**, **.deb**, or **.rpm**. You get the real desktop client experience: system tray icon, `figma://` protocol handling, MCP server support, native window frames, local font support, and offline file opening.
+This project extracts the official Figma Desktop Windows installer, patches it for Linux compatibility, and packages it as an **AppImage**, **.deb**, or **.rpm**. You get the real desktop client experience: system tray icon, `figma://` protocol handling, MCP server support, Figma's own frameless window, local font support, and offline file opening.
 
 ## Why This Exists
 
@@ -55,12 +49,12 @@ The build script performs a multi-stage pipeline:
 
 1. **Extract** — Downloads (or uses a local copy of) `FigmaSetup.exe`, unpacks the Squirrel/NuGet package to reach `app.asar`
 2. **Patch** — Applies Linux-specific fixes:
-   - Enables native window frames (Figma ships with `frame:false` for custom titlebar)
+   - Keeps Figma's frameless windows (`frame:false`, custom titlebar and caption buttons stay as shipped)
    - Stubs Windows/macOS native modules (`bindings.node`, `desktop_rust.node`) with JS equivalents
    - Spoofs the renderer User-Agent as Windows so Figma enables the desktop/local font flows
    - Starts a built-in Linux font helper and scans system/user font directories
    - Fixes `handleCommandLineArgs` to find `figma://` URLs in Linux's argv layout
-   - Fixes Linux tray behavior, native frame sizing, menu visibility, and duplicate-tab handling
+   - Fixes Linux tray behavior, menu visibility, and duplicate-tab handling
 3. **Package** — Bundles a matching Electron binary + patched `app.asar` into your chosen format
 4. **Integrate** — On first launch, the AppImage automatically registers a `.desktop` file and `figma://` URI handler
 
@@ -68,7 +62,7 @@ The build script performs a multi-stage pipeline:
 
 ### Option 1: Download an Existing AppImage
 
-Existing AppImage, deb, and rpm packages remain available on the [Releases](https://github.com/IliyaBrook/figma-linux/releases) page. These are archived builds and will not receive updates.
+Download the latest build from this repository's [Releases](https://github.com/jannuary/figma-linux-noframe/releases) page — CI publishes a new release for every new Figma version (see below).
 
 ```bash
 chmod +x figma-desktop-*.AppImage
@@ -105,8 +99,8 @@ AppImage packaging uses SHA-256-verified appimagetool `1.9.1` and Type-2 runtime
 #### Build & Run
 
 ```bash
-git clone https://github.com/IliyaBrook/figma-linux.git
-cd figma-linux
+git clone https://github.com/jannuary/figma-linux-noframe.git
+cd figma-linux-noframe
 
 # Build an AppImage (default)
 ./build.sh
@@ -253,6 +247,17 @@ Figma Desktop includes built-in DevTools accessible via keyboard shortcuts (menu
 
 > **Tip:** The menu bar is hidden by default. Press `Alt` to toggle it and access **Help → Troubleshooting** for additional debug options including saving debug info, network logs, and performance logs.
 
+## Automated releases (CI)
+
+`.github/workflows/auto-repatch.yml` keeps this repo current with Figma itself:
+
+- **Daily** (06:00 UTC) it reads Figma's `RELEASES` manifest and compares it with the last built version recorded in [`.figma-version`](.figma-version).
+- If Figma has published a new version, CI downloads the fresh `FigmaSetup.exe`, re-runs the full patch pipeline (`build.sh`, frameless — no native-frame patch), builds an AppImage, commits the version bump, tags `v<version>`, and publishes a GitHub Release with the AppImage attached.
+- If the version hasn't changed, the run exits without building.
+- **Manual runs:** Actions → *Auto-repatch Figma on Linux* → *Run workflow*. Options: package format (`appimage` default, `deb`, or `rpm`) and *force rebuild* (rebuild + re-release the current version).
+
+Because `build.sh` always starts from the latest official installer, no rebase against the archived upstream repo is needed for Figma updates — the patches are re-applied from scratch on every release. If a future Figma build changes the minified code the patches match against, the build fails in CI (the affected patch logs a warning) instead of silently shipping a broken package.
+
 ## Architecture
 
 ```
@@ -261,7 +266,7 @@ figma-desktop-linux/
   Makefile                          # Build/run shortcuts
   figma-version-tool.sh             # Compare RELEASES vs FigmaSetup.exe versions
   scripts/
-    frame-fix-wrapper.js            # BrowserWindow monkey-patch for native frames
+    frame-fix-wrapper.js            # Linux BrowserWindow wrapper (UA, menu bar, bounds; framing untouched)
     figma-native-stub.js            # JS stubs for Windows/macOS native modules
     font-enum/                      # Pure JS local/system font scanner + parser
     launcher-common.sh              # Shared X11/Wayland detection logic
@@ -269,13 +274,14 @@ figma-desktop-linux/
     build-deb-package.sh            # Debian packaging
     build-rpm-package.sh            # RPM packaging
   .github/workflows/
+    auto-repatch.yml                # Daily: rebuild + release when Figma publishes a new version
     font-enum-tests.yml             # Unit tests for the local font implementation
-    global-workflows.yml            # Telegram, stale issue, and issue triage workflows
+    installer-update-tests.yml      # Build/launcher tests
 ```
 
 ### What Gets Patched
 
-- **Window shell** — forces native frames, hides the Windows caption buttons, keeps the menu bar hidden by default, and fixes stale content bounds after Linux tiling/maximize events.
+- **Window shell** — leaves Figma's frameless window, custom titlebar, and caption buttons untouched; keeps the menu bar hidden by default, and fixes stale content bounds after Linux tiling/maximize events.
 - **Native modules** — redirects `bindings.node` and `desktop_rust.node` imports to `figma-native-stub.js`, including the `bindings_worker.js` utility process used for font enumeration.
 - **Local fonts** — starts a built-in localhost helper at `127.0.0.1:44950` with `/figma/version`, `/figma/font-files`, and `/figma/font-file`, backed by the pure JS scanner in `scripts/font-enum/`.
 - **Linux argument handling** — rewrites `handleCommandLineArgs` so `figma://` URLs and file paths are found even when Electron inserts Linux launcher flags before the app path.
@@ -284,7 +290,7 @@ figma-desktop-linux/
 
 ## Known Limitations
 
-- **No auto-updates** — The Squirrel updater is Windows-only. Rebuild to update to a new version.
+- **No in-app auto-updates** — The Squirrel updater is Windows-only. CI rebuilds automatically when Figma releases a new version; locally, rebuild to update.
 - **No eyedropper tool** — Requires native screen capture (`bindings.node`), which is stubbed.
 - **x86_64 only** — Figma's Windows installer is x86_64-only.
 - **Font preview endpoint is not implemented** — Fonts load through the built-in helper, but `/figma/font-preview` currently returns 404.

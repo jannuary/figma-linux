@@ -705,8 +705,11 @@ patch_app_asar() {
 
 	cd "$app_staging_dir" || exit 1
 
-	# ---- Frame fix wrapper ----
-	echo 'Creating BrowserWindow frame fix wrapper...'
+	# ---- Linux wrapper (frameless: no native-frame patch) ----
+	# The wrapper only handles Linux concerns unrelated to framing:
+	# Windows user-agent, hidden menu bar, and content-bounds fixes.
+	# Figma's own frame/titleBarStyle/caption buttons are left untouched.
+	echo 'Creating Linux wrapper...'
 	local original_main
 	original_main=$(node -e "const pkg = require('./app.asar.contents/package.json'); console.log(pkg.main);")
 	echo "Original main entry: $original_main"
@@ -714,25 +717,14 @@ patch_app_asar() {
 	cp "$project_root/scripts/frame-fix-wrapper.js" app.asar.contents/frame-fix-wrapper.js || exit 1
 
 	cat > app.asar.contents/frame-fix-entry.js << EOFENTRY
-// Load frame fix first
+// Load Linux wrapper first
 require('./frame-fix-wrapper.js');
 // Then load original main
 require('./${original_main}');
 EOFENTRY
 
-	# ---- Patch BrowserWindow creation in main.js ----
-	echo 'Patching BrowserWindow creation for native frames...'
 	local main_js='app.asar.contents/main.js'
 	if [[ -f $main_js ]]; then
-		# frame:!1 -> frame:true (minified false)
-		sed -i 's/frame:!1/frame:true/g' "$main_js"
-		# frame:!0 -> frame:true (minified true with NOT, i.e. false)
-		sed -i 's/frame:!0/frame:true/g' "$main_js"
-		# frame:false -> frame:true
-		sed -i 's/frame[[:space:]]*:[[:space:]]*false/frame:true/g' "$main_js"
-		# Remove titleBarStyle:"hidden"
-		sed -i 's/titleBarStyle:"hidden"/titleBarStyle:"default"/g' "$main_js"
-		echo "Patched $main_js for native frames"
 
 		# ---- Patch openFile to allow duplicate tabs (with tray toggle + persistent state) ----
 		# Adds a toggle to tray menu that persists across restarts using Figma's
@@ -867,9 +859,6 @@ console.log('Duplicate tabs patch applied (' + patched + '/5 patches)');
 	# Also patch desktop_shell.js if it has BrowserWindow references
 	local shell_js='app.asar.contents/desktop_shell.js'
 	if [[ -f $shell_js ]]; then
-		sed -i 's/frame:!1/frame:true/g' "$shell_js"
-		sed -i 's/frame:!0/frame:true/g' "$shell_js"
-
 		# Show the app menu dropdown button AND recents button on Linux.
 		# These are gated by a variable like tO="win32"===e.platform.
 		# We change it to tO="darwin"!==e.platform so it's true on Linux.
@@ -892,21 +881,8 @@ console.log('Duplicate tabs patch applied (' + patched + '/5 patches)');
 		echo "Patched $shell_js"
 	fi
 
-	# Inject CSS to hide Windows caption buttons (minimize/maximize/close)
-	# but keep the app menu dropdown button visible on Linux
-	local shell_html='app.asar.contents/shell.html'
-	if [[ -f $shell_html ]]; then
-		sed -i 's|</head>|<style>\
-#__MINIMIZE_CAPTION_BUTTON__,\
-#__MAXIMIZE_CAPTION_BUTTON__,\
-#__CLOSE_CAPTION_BUTTON__ { display: none !important; }\
-</style>\
-</head>|' "$shell_html"
-		echo "Patched $shell_html: hidden Windows caption buttons via CSS"
-	fi
-
 	# ---- Update package.json ----
-	echo 'Modifying package.json to load frame fix...'
+	echo 'Modifying package.json to load Linux wrapper...'
 	node -e "
 const fs = require('fs');
 const pkg = require('./app.asar.contents/package.json');

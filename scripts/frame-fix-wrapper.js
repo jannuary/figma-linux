@@ -48,15 +48,10 @@ Module.prototype.require = function(id) {
 
 					if (process.platform === 'linux') {
 						options = options || {};
-						const originalFrame = options.frame;
-						// Force native frame
-						options.frame = true;
-						// Hide the menu bar by default (Alt key will toggle it)
+						// Hide the menu bar by default (Alt key will toggle it).
+						// Framing is intentionally left alone: Figma's frameless
+						// window, custom titlebar, and caption buttons stay as-is.
 						options.autoHideMenuBar = true;
-						// Remove custom titlebar options
-						delete options.titleBarStyle;
-						delete options.titleBarOverlay;
-						console.log(`[Frame Fix] Modified frame from ${originalFrame} to true`);
 					}
 					super(options);
 

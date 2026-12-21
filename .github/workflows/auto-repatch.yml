@@ -1,0 +1,156 @@
+name: Auto-repatch Figma on Linux
+
+# Daily: if Figma has published a new Windows build, download it, re-run the
+# full patch pipeline (frameless — no native-frame patch), and publish a
+# release. .figma-version records the last version that was built+released.
+# Manual runs can force a rebuild of the current version or pick a format.
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+    inputs:
+      format:
+        description: Package format
+        type: choice
+        default: appimage
+        options:
+          - appimage
+          - deb
+          - rpm
+      force:
+        description: Rebuild and re-release even if the version is unchanged
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: auto-repatch
+  cancel-in-progress: false
+
+jobs:
+  repatch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve latest Figma version
+        id: version
+        run: |
+          source scripts/figma-version-common.sh
+          latest=$(figma_fetch_manifest_version 'https://desktop.figma.com/win/RELEASES')
+          recorded=$(tr -d '[:space:]' < .figma-version)
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          echo "recorded=$recorded" >> "$GITHUB_OUTPUT"
+          echo "Latest Figma: $latest"
+          echo "Last built:   $recorded"
+
+      - name: Decide whether to build
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LATEST: ${{ steps.version.outputs.latest }}
+          RECORDED: ${{ steps.version.outputs.recorded }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          if [ "$FORCE" = 'true' ]; then
+            echo 'build=true' >> "$GITHUB_OUTPUT"
+            echo 'Forced rebuild requested.'
+          elif [ "$LATEST" != "$RECORDED" ]; then
+            echo 'build=true' >> "$GITHUB_OUTPUT"
+            echo "New Figma version $LATEST (last built: $RECORDED); rebuilding."
+          elif ! gh release view "v$RECORDED" > /dev/null 2>&1; then
+            echo 'build=true' >> "$GITHUB_OUTPUT"
+            echo "No release for v$RECORDED yet; rebuilding to publish it."
+          else
+            echo 'build=false' >> "$GITHUB_OUTPUT"
+            echo "Figma $RECORDED is already built and released; nothing to do."
+          fi
+
+      - name: Install dependencies
+        if: steps.decide.outputs.build == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y p7zip-full imagemagick wget curl rpm dpkg-dev
+
+      - name: Setup Node.js
+        if: steps.decide.outputs.build == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Download, patch, and package Figma
+        if: steps.decide.outputs.build == 'true'
+        env:
+          BUILD_FORMAT: ${{ inputs.format || 'appimage' }}
+        run: ./build.sh --build "$BUILD_FORMAT" --clean no
+
+      - name: Determine built version and artifact
+        if: steps.decide.outputs.build == 'true'
+        id: built
+        env:
+          BUILD_FORMAT: ${{ inputs.format || 'appimage' }}
+        run: |
+          case "$BUILD_FORMAT" in
+            appimage) pattern='figma-desktop-*.AppImage' ;;
+            deb)      pattern='figma-desktop_*.deb' ;;
+            rpm)      pattern='figma-desktop-*.rpm' ;;
+            *)        echo "Unknown format: $BUILD_FORMAT" >&2; exit 1 ;;
+          esac
+          artifact=$(ls -t $pattern | head -n 1)
+          version=$(echo "$artifact" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)
+          if [ -z "$version" ]; then
+            echo "Could not determine version from artifact '$artifact'" >&2
+            exit 1
+          fi
+          echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Built $artifact (Figma $version)"
+
+      - name: Publish release
+        if: steps.decide.outputs.build == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ steps.built.outputs.artifact }}
+          BUILT_VERSION: ${{ steps.built.outputs.version }}
+          RECORDED: ${{ steps.version.outputs.recorded }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          tag="v$BUILT_VERSION"
+          release_exists=false
+          if gh release view "$tag" > /dev/null 2>&1; then
+            release_exists=true
+          fi
+
+          if [ "$BUILT_VERSION" = "$RECORDED" ] && [ "$release_exists" = 'true' ] && [ "$FORCE" != 'true' ]; then
+            echo "Figma $BUILT_VERSION was already released as $tag; skipping."
+            exit 0
+          fi
+
+          if [ "$BUILT_VERSION" != "$RECORDED" ]; then
+            printf '%s\n' "$BUILT_VERSION" > .figma-version
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add .figma-version
+            git commit -m "chore: repatch for Figma $BUILT_VERSION"
+            git push
+          fi
+
+          if [ "$release_exists" = 'true' ]; then
+            echo "Release $tag exists; replacing its assets."
+            gh release upload "$tag" "$ARTIFACT" --clobber
+            exit 0
+          fi
+
+          if ! git ls-remote --exit-code --tags origin "$tag" > /dev/null 2>&1; then
+            git tag "$tag"
+            git push origin "$tag"
+          fi
+
+          gh release create "$tag" "$ARTIFACT" \
+            --title "Figma $BUILT_VERSION (frameless, auto-repatched)" \
+            --notes "Auto-repatched from the official Figma $BUILT_VERSION Windows installer by GitHub Actions. Frameless build: no native window-frame patch. See the README for install and local-build instructions."
+          echo "Published $tag"
