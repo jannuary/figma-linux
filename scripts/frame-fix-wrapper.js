@@ -4,7 +4,10 @@ const originalRequire = Module.prototype.require;
 
 console.log('[Frame Fix] Wrapper loaded');
 
-const WIN_USER_AGENT = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome} Safari/537.36`;
+// figma.com reads the `Figma/<version>` token to decide whether the desktop
+// app is outdated, so it must stay in the UA (real Figma Desktop sends it).
+const APP_VERSION = require('./package.json').version;
+const WIN_USER_AGENT = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome} Safari/537.36 Figma/${APP_VERSION}`;
 
 function applyWindowsUserAgent(webContents) {
 	if (process.platform !== 'linux' || !webContents) return;
